@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-HELPER = Path(__file__).resolve().parents[1] / 'bin/file-shelf-nautilus'
+HELPER = Path(__file__).resolve().parents[1] / 'bin/file-shelf-folio'
 MOCK = r'''#!/usr/bin/env python3
 import json, os, re, sys
 from pathlib import Path
@@ -14,82 +14,54 @@ p = Path(os.environ['MOCK_STATE'])
 s = json.loads(p.read_text())
 args = sys.argv[1:]
 name = Path(sys.argv[0]).name
-if name == 'busctl':
-    args = [a for a in args if not a.startswith('--')]
-    def emit(kind, data): print(json.dumps({'type': kind, 'data': data}))
-    if 'StartServiceByName' in args:
-        if s.get('fail_activation'): sys.exit(1)
-        emit('u', [1])
-    elif 'GetNameOwner' in args: emit('s', [':1.42'])
-    elif 'GetConnectionUnixProcessID' in args: emit('u', [789])
-    elif args[0] == 'get-property':
-        if s.get('owner_gone'): sys.exit(1)
-        emit('a{sas}', s.get('locations', {}))
-    elif 'Open' in args:
-        from urllib.parse import urlparse, unquote
-        uri = args[-3]
-        title = Path(unquote(urlparse(uri).path)).name
-        s.setdefault('requests', []).append(args)
-        c = {'address': '0xc', 'pid': 789, 'class': 'org.gnome.Nautilus',
-             'title': title, 'initialTitle': 'Loading...', 'tags': [],
-             'floating': bool(s.get('bootstrap_rule')),
-             'workspace': {'name': 'special:file-shelf' if s.get('bootstrap_rule') else '3'}}
-        s['bootstrap_initial_workspace'] = c['workspace']['name']
-        s['bootstrap'] = c
-        s['bootstrap_uri'] = uri
-        s['locations'] = {'/org/gnome/Nautilus/window/20': [uri]}
-        ordinary = s.get('other_new_clients', [])
-        if s.get('bootstrap_rule'):
-            for other in ordinary:
-                if other.get('class', '').lower() == 'org.gnome.nautilus':
-                    other['workspace'] = {'name': 'special:file-shelf'}
-                    other['floating'] = True
-        s['clients'] += ordinary
-        if not s.get('delay_bootstrap'):
-            s['clients'].append(s.pop('bootstrap'))
-        if s.get('duplicate_token'):
-            s['clients'].append(dict(c, address='0xd'))
-            s['locations']['/org/gnome/Nautilus/window/21'] = [uri]
-        if s.get('fail_open_after_delivery'):
-            p.write_text(json.dumps(s)); sys.exit(1)
-    elif 'List' in args:
-        emit('as', [['go-home', 'new-tab', 'close-other-tabs'] if not s.get('missing_actions') else []])
-    elif 'Activate' in args:
-        action = args[-3]
-        if s.get('fail_action') == action:
-            sys.exit(1)
-        path = args[2]
-        s.setdefault('actions', []).append([args[1], path, action])
-        if action == 'go-home':
-            if s.get('preserve_bootstrap_file'):
-                from urllib.parse import urlparse, unquote
-                (Path(unquote(urlparse(s['bootstrap_uri']).path)) / 'user-note.txt').write_text('keep this')
-            s['locations'][path] = [Path(os.environ['HOME']).as_uri()]
-            for c in s['clients']:
-                if c['address'] == '0xc': c['title'] = 'Home'
-        elif action == 'new-tab':
-            s['locations'][path] *= 2
-        elif action == 'close-other-tabs':
-            s['locations'][path] = s['locations'][path][-1:]
-    else: sys.exit(1)
-    p.write_text(json.dumps(s))
+def save(): p.write_text(json.dumps(s))
+if name == 'systemd-run':
+    if s.get('fail_start'): sys.exit(1)
+    unit = next(a.split('=', 1)[1] for a in args if a.startswith('--unit='))
+    s.setdefault('starts', []).append(args)
+    s.setdefault('units', {})[unit] = {'state': 'active', 'pid': 789}
+    window = {'address': '0xc', 'pid': 789, 'class': 'folio', 'title': 'Home', 'tags': [],
+              'floating': bool(s.get('bootstrap_rule')),
+              'workspace': {'name': 'special:file-shelf' if s.get('bootstrap_rule') else '3'}}
+    s['bootstrap_initial_workspace'] = window['workspace']['name']
+    for other in s.get('other_new_clients', []):
+        if s.get('bootstrap_rule') and other.get('class') == 'folio':
+            other['workspace'] = {'name': 'special:file-shelf'}
+            other['floating'] = True
+        s['clients'].append(other)
+    if s.get('no_window'):
+        pass
+    elif s.get('delay_window'):
+        s['pending_window'] = window
+    else:
+        s['clients'].append(window)
+    if s.get('second_window'):
+        s['clients'].append(dict(window, address='0xd'))
+    save()
+    sys.exit(1 if s.get('fail_start_after_launch') else 0)
+if name == 'systemctl':
+    if 'stop' in args:
+        s.setdefault('stopped', []).append(args[-1]); save(); sys.exit(0)
+    unit = s.get('units', {}).get(args[-1], {'state': 'inactive', 'pid': 0})
+    prop = next(a.split('=', 1)[1] for a in args if a.startswith('--property='))
+    print(unit['pid'] if prop == 'MainPID' else unit['state'])
     sys.exit(0)
 if args[0] == 'clients':
     if s.get('query_fail'): sys.exit(1)
     s['polls'] = s.get('polls', 0) + 1
-    if s.get('bootstrap') and s['polls'] >= s.get('delay_bootstrap', 0):
-        s['clients'].append(s.pop('bootstrap'))
-    p.write_text(json.dumps(s))
+    if s.get('pending_window') and s['polls'] >= s['delay_window']:
+        s['clients'].append(s.pop('pending_window'))
+    save()
     print(json.dumps(s['clients']))
 elif args[0] == 'monitors': print(json.dumps(s['monitors']))
 elif args[0] == 'activewindow': print(json.dumps(s.get('active', {})))
 elif args[0] in ('dispatch', 'eval'):
     command = ' '.join(args[1:])
     s.setdefault('dispatches', []).append(command)
-    p.write_text(json.dumps(s))
-    if 'file_shelf_bootstrap_rule' in command:
+    save()
+    if 'file_shelf_folio_rule' in command:
         s['bootstrap_rule'] = 'set_enabled(true)' in command
-        p.write_text(json.dumps(s))
+        save()
         print('ok')
         sys.exit(0)
     if s.get('dispatch_fail') or (args[0] == 'eval' and s.get('recycled_before_tag')): sys.exit(1)
@@ -102,12 +74,12 @@ elif args[0] in ('dispatch', 'eval'):
         client.setdefault('tags', []).append('kigojomo-file-shelf')
     if 'window.float' in command or 'togglefloating' in command:
         client['floating'] = True
-    p.write_text(json.dumps(s))
+    save()
     print('ok')
 else: sys.exit(1)
 '''
 
-def client(address='0xa', pid=123, workspace='special:file-shelf', cls='org.gnome.Nautilus'):
+def client(address='0xa', pid=123, workspace='special:file-shelf', cls='folio'):
     return dict(address=address, pid=pid, workspace={'name': workspace},
                 floating=True, tags=['kigojomo-file-shelf'], **{'class': cls})
 
@@ -122,11 +94,14 @@ class HelperTests(unittest.TestCase):
         self.env = dict(os.environ, PATH=f'{self.root}:' + os.environ['PATH'],
                         XDG_STATE_HOME=str(self.root), HYPRLAND_INSTANCE_SIGNATURE='test-session',
                         MOCK_STATE=str(self.state))
-        for name in ('hyprctl', 'busctl'):
+        for name in ('hyprctl', 'systemd-run', 'systemctl'):
             (self.root / name).write_text(MOCK)
             (self.root / name).chmod(0o755)
+        # The helper only checks that Folio is installed; it never runs it here.
+        (self.root / 'folio').write_text('#!/bin/sh\nexit 1\n')
+        (self.root / 'folio').chmod(0o755)
         # Polling delays protect the real desktop, but add no value with the
-        # deterministic fake compositor and D-Bus service.
+        # deterministic fake compositor and user manager.
         (self.root / 'sleep').write_text('#!/bin/sh\nexit 0\n')
         (self.root / 'sleep').chmod(0o755)
         self.data = dict(clients=[client()], monitors=[dict(name='TEST', disabled=False,
@@ -141,6 +116,9 @@ class HelperTests(unittest.TestCase):
         self.data = json.loads(self.state.read_text())
         return result
 
+    def launch_dispatches(self):
+        return [c for c in self.data.get('dispatches', []) if 'file_shelf_folio_rule' not in c]
+
     def test_reuses_only_owned_window_and_respects_reserved_bar(self):
         self.data['clients'].append(client('0xb', 456, '3'))
         r = self.run_helper('show', 'right', 'TEST')
@@ -150,6 +128,7 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(any('exact 830 1028,address:0xa' in c for c in commands))
         self.assertTrue(any('exact 1074 36,address:0xa' in c for c in commands))
         self.assertTrue(all('0xb' not in c for c in commands))
+        self.assertFalse(self.data.get('starts'))
 
     def test_custom_shelf_size_changes_geometry(self):
         r = self.run_helper('show', 'right', 'TEST', '60')
@@ -177,12 +156,13 @@ class HelperTests(unittest.TestCase):
 
     def test_wrong_pid_session_class_and_legacy_state_are_not_owned(self):
         for identity, cls in [
-            (dict(address='0xa', pid=456, instance='test-session'), 'org.gnome.Nautilus'),
-            (dict(address='0xa', pid=123, instance='old-session'), 'org.gnome.Nautilus'),
-            (dict(address='0xa', pid=123, instance='test-session'), 'other.app'),
-            ('0xa', 'org.gnome.Nautilus'),
-            (dict(address='0xa;echo pwned', pid=123, instance='test-session'), 'org.gnome.Nautilus')]:
-            with self.subTest(identity=identity):
+            (dict(address='0xa', pid=456, instance='test-session'), 'folio'),
+            (dict(address='0xa', pid=123, instance='old-session'), 'folio'),
+            (dict(address='0xa', pid=123, instance='test-session'), 'org.gnome.Nautilus'),
+            (dict(address='0xa', pid=123, instance='test-session'), 'folio-preview'),
+            ('0xa', 'folio'),
+            (dict(address='0xa;echo pwned', pid=123, instance='test-session'), 'folio')]:
+            with self.subTest(identity=identity, cls=cls):
                 self.identity.write_text(json.dumps(identity))
                 self.data['clients'][0]['class'] = cls
                 self.assertEqual(self.run_helper('hide').stdout.strip(), 'closed')
@@ -193,11 +173,21 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(self.run_helper('hide').stdout.strip(), 'closed')
         self.assertFalse(self.data.get('dispatches'))
 
-    def test_native_dialog_keeps_shelf_open(self):
-        self.data['active'] = dict(address='0xb', pid=123)
+    def test_only_the_shelf_window_counts_as_focused(self):
+        self.data['active'] = dict(address='0xa', pid=123, **{'class': 'folio'})
         self.assertEqual(self.run_helper('focused').stdout.strip(), 'focused')
-        self.data['active']['pid'] = 456
+        # Another window of the same Folio process is an ordinary Files window.
+        self.data['active'] = dict(address='0xb', pid=123, **{'class': 'folio'})
         self.assertEqual(self.run_helper('focused').stdout.strip(), 'unfocused')
+        # A preview started by another process is unrelated to the shelf.
+        self.data['active'] = dict(address='0xb', pid=os.getpid(), **{'class': 'folio-preview'})
+        self.assertEqual(self.run_helper('focused').stdout.strip(), 'unfocused')
+
+    def test_shelf_preview_keeps_shelf_open(self):
+        self.identity.write_text(json.dumps(dict(address='0xa', pid=os.getppid(), instance='test-session')))
+        self.data['clients'][0]['pid'] = os.getppid()
+        self.data['active'] = dict(address='0xb', pid=os.getpid(), **{'class': 'folio-preview'})
+        self.assertEqual(self.run_helper('focused').stdout.strip(), 'focused')
 
     def test_scratchpad_is_selected_on_target_monitor(self):
         self.data['monitors'][0]['focused'] = False
@@ -213,37 +203,24 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(any('exact 1888 452,address:0xa' in c for c in self.data['dispatches']))
         self.assertTrue(any('exact -1904 612,address:0xa' in c for c in self.data['dispatches']))
 
-    def test_dbus_launch_opens_home_without_a_launcher_child(self):
+    def test_launch_starts_folio_at_home_in_its_own_unit(self):
         self.identity.unlink()
         r = self.run_helper('show')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(self.identity.read_text())['address'], '0xc')
-        self.assertEqual(len(self.data['requests']), 1)
-        self.assertEqual(self.data['requests'][0][1], ':1.42')
-        self.assertEqual(self.data['requests'][0][-2], 'new-window')
-        self.assertEqual([a[-1] for a in self.data['actions']], ['go-home', 'new-tab', 'close-other-tabs'])
-        self.assertEqual(self.data['locations']['/org/gnome/Nautilus/window/20'], [Path(os.environ['HOME']).as_uri()])
-        self.assertFalse(list(self.identity.parent.glob('file-shelf-launch.*')))
+        self.assertEqual(len(self.data['starts']), 1)
+        start = self.data['starts'][0]
+        self.assertEqual(start[-3:], ['--', 'folio', os.environ['HOME']])
+        self.assertIn('--user', start)
+        saved = json.loads(self.identity.read_text())
+        self.assertEqual(saved['address'], '0xc')
+        self.assertEqual(saved['pid'], 789)
+        self.assertRegex(saved['unit'], r'^kigojomo-file-shelf-[0-9a-f]{12}\.service$')
+        self.assertTrue(any('window.tag' in c and 'w.pid ~= 789' in c for c in self.data['dispatches']))
         self.assertEqual(self.run_helper('status').stdout.strip(), 'open')
-
-    def test_state_path_with_spaces_and_punctuation_is_uri_encoded(self):
-        state_home = self.root / "state with spaces # and 'quotes'"
-        self.identity = state_home / 'omarchy/file-shelf.window'
-        self.env['XDG_STATE_HOME'] = str(state_home)
-        r = self.run_helper('show')
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('%20', self.data['bootstrap_uri'])
-        self.assertIn('%23', self.data['bootstrap_uri'])
-        self.assertNotIn(' ', self.data['bootstrap_uri'])
-
-    def test_cleanup_preserves_files_added_to_bootstrap_directory(self):
-        self.identity.unlink()
-        self.data['preserve_bootstrap_file'] = True
-        r = self.run_helper('show')
-        self.assertEqual(r.returncode, 0, r.stderr)
-        files = list(self.identity.parent.glob('file-shelf-launch.*/user-note.txt'))
-        self.assertEqual(len(files), 1)
-        self.assertEqual(files[0].read_text(), 'keep this')
+        # Reopening keeps the same window and unit.
+        self.assertEqual(self.run_helper('show').returncode, 0)
+        self.assertEqual(len(self.data['starts']), 1)
+        self.assertEqual(json.loads(self.identity.read_text())['unit'], saved['unit'])
 
     def test_simultaneous_and_earlier_unrelated_windows_are_untouched(self):
         for delay in (0, 4):
@@ -251,37 +228,43 @@ class HelperTests(unittest.TestCase):
                 self.identity.unlink(missing_ok=True)
                 self.data['clients'] = [client()]
                 self.data['dispatches'] = []
+                self.data['units'] = {}
                 self.data['polls'] = 0
-                self.data['delay_bootstrap'] = delay
-                self.data['other_new_clients'] = [dict(client('0xb', 789, '3'), title='Home'),
-                                                   dict(client('0xd', 456, '3'), title='Downloads')]
+                self.data['delay_window'] = delay
+                self.data['other_new_clients'] = [dict(client('0xb', 555, '3'), title='Home', tags=[]),
+                                                   dict(client('0xd', 456, '3'), title='Downloads', tags=[])]
                 r = self.run_helper('show')
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(json.loads(self.identity.read_text())['address'], '0xc')
-                self.assertTrue(all('address:0xb' not in c and 'address:0xd' not in c and 'address:0xa' not in c
-                                    for c in self.data['dispatches']))
+                windows = {c['address']: c for c in self.data['clients']}
+                # The ordinary Folio window caught by the temporary rule is restored.
+                self.assertEqual(windows['0xb']['workspace']['name'], '3')
+                self.assertEqual(windows['0xd']['workspace']['name'], '3')
+                self.assertEqual(windows['0xa']['workspace']['name'], 'special:file-shelf')
+                self.assertTrue(all('address:0xa' not in c for c in self.data['dispatches']))
 
-    def test_duplicate_request_identity_does_not_move_any_window(self):
+    def test_unexpected_second_window_is_not_adopted(self):
         self.identity.unlink()
-        self.data['duplicate_token'] = True
+        self.data['second_window'] = True
         self.assertNotEqual(self.run_helper('show').returncode, 0)
-        self.assertFalse([c for c in self.data.get('dispatches', []) if 'file_shelf_bootstrap_rule' not in c])
+        self.assertFalse(self.launch_dispatches())
+        self.assertEqual(len(self.data['stopped']), 1)
         self.assertFalse(self.data.get('bootstrap_rule'))
         self.assertNotIn('address', json.loads(self.identity.read_text()))
 
-    def test_dbus_activation_failure_does_not_launch_or_adopt(self):
+    def test_start_failure_does_not_adopt(self):
         self.identity.unlink()
-        self.data['fail_activation'] = True
+        self.data['fail_start'] = True
         self.assertNotEqual(self.run_helper('show').returncode, 0)
-        self.assertFalse(self.data.get('requests'))
-        self.assertFalse([c for c in self.data.get('dispatches', []) if 'file_shelf_bootstrap_rule' not in c])
+        self.assertFalse(self.launch_dispatches())
         self.assertFalse(self.data.get('bootstrap_rule'))
 
-    def test_disappearing_dbus_owner_does_not_adopt_another_process(self):
+    def test_window_that_never_appears_stops_only_our_unit(self):
         self.identity.unlink()
-        self.data['owner_gone'] = True
+        self.data['no_window'] = True
         self.assertNotEqual(self.run_helper('show').returncode, 0)
-        self.assertFalse([c for c in self.data.get('dispatches', []) if 'file_shelf_bootstrap_rule' not in c])
+        unit = json.loads(self.identity.read_text())['launch']['unit']
+        self.assertEqual(self.data['stopped'], [unit])
         self.assertFalse(self.data.get('bootstrap_rule'))
 
     def test_window_recycled_before_tag_is_rejected(self):
@@ -291,34 +274,24 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('address', json.loads(self.identity.read_text()))
         self.assertTrue(all('window.move' not in c for c in self.data.get('dispatches', [])))
 
-    def test_lost_open_reply_does_not_create_a_second_window(self):
+    def test_interrupted_launch_resumes_same_process(self):
         self.identity.unlink()
-        self.data['fail_open_after_delivery'] = True
+        self.data['recycled_before_tag'] = True
         self.assertNotEqual(self.run_helper('show').returncode, 0)
-        self.data.pop('fail_open_after_delivery')
+        self.data.pop('recycled_before_tag')
         r = self.run_helper('show')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(len(self.data['requests']), 1)
+        self.assertEqual(len(self.data['starts']), 1)
+        self.assertEqual(json.loads(self.identity.read_text())['address'], '0xc')
 
-    def test_failed_preparation_retries_same_window(self):
+    def test_lost_start_reply_does_not_start_a_second_process(self):
         self.identity.unlink()
-        self.data['fail_action'] = 'new-tab'
+        self.data['fail_start_after_launch'] = True
         self.assertNotEqual(self.run_helper('show').returncode, 0)
-        self.assertIn('launch', json.loads(self.identity.read_text()))
-        self.data.pop('fail_action')
+        self.data.pop('fail_start_after_launch')
         r = self.run_helper('show')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(len(self.data['requests']), 1)
-        self.assertNotIn('launch', json.loads(self.identity.read_text()))
-
-    def test_unexpected_tabs_are_not_closed_during_recovery(self):
-        self.identity.unlink()
-        self.data['fail_action'] = 'new-tab'
-        self.assertNotEqual(self.run_helper('show').returncode, 0)
-        self.data.pop('fail_action')
-        self.data['locations']['/org/gnome/Nautilus/window/20'] = ['file:///important-work']
-        self.assertNotEqual(self.run_helper('show').returncode, 0)
-        self.assertFalse(any(a[-1] == 'close-other-tabs' for a in self.data['actions']))
+        self.assertEqual(len(self.data['starts']), 1)
 
     def test_compositor_failure_is_an_error_not_closed(self):
         self.data['query_fail'] = True

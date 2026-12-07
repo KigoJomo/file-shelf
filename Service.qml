@@ -6,9 +6,9 @@ import Quickshell.Wayland
 import qs.Commons
 
 // File Shelf keeps the edge gesture from the original shelf idea, while the
-// actual file browser remains Nautilus. Wayland does not allow a Quickshell
-// layer surface to embed another client's GTK surface, so this service owns a
-// narrow edge target and manages one regular Nautilus window beside it.
+// actual file browser is Folio, Omarchy's Files app. Wayland does not allow a
+// Quickshell layer surface to embed another client's surface, so this service
+// owns a narrow edge target and manages one regular Folio window beside it.
 Scope {
   id: root
 
@@ -38,8 +38,8 @@ Scope {
     var sourceDir = root.manifest && root.manifest.__sourceDir
       ? String(root.manifest.__sourceDir) : ""
     if (sourceDir)
-      return sourceDir.replace(/\/$/, "") + "/bin/file-shelf-nautilus"
-    return String(Qt.resolvedUrl("bin/file-shelf-nautilus")).replace(/^file:\/\//, "")
+      return sourceDir.replace(/\/$/, "") + "/bin/file-shelf-folio"
+    return String(Qt.resolvedUrl("bin/file-shelf-folio")).replace(/^file:\/\//, "")
   }
 
   readonly property int edgeWidth: Style.space(8)
@@ -188,7 +188,7 @@ Scope {
   }
 
   function close() {
-    // Retracting parks the existing Nautilus window in a special workspace;
+    // Retracting parks the existing Folio window in a special workspace;
     // it does not close the window or discard its current folder.
     root.focusGeneration += 1
     root.opened = false
@@ -430,7 +430,7 @@ Scope {
 
     // The surface occupies the monitor so the edge target can follow the
     // supported orientations, but only the narrow region below accepts input.
-    // Everything else remains available to Nautilus and the window below.
+    // Everything else remains available to Folio and the window below.
     mask: Region {
       x: root.edge === "right" ? window.width - root.edgeWidth : 0
       y: root.edge === "bottom" ? window.height - root.edgeWidth : 0

@@ -19,7 +19,7 @@ installation when development is finished.
 
 ```bash
 omarchy plugin validate .
-bash -n bin/file-shelf-nautilus
+bash -n bin/file-shelf-folio
 python -m unittest discover -s tests -v
 node --test tests/service.test.mjs
 git diff --check
@@ -44,51 +44,59 @@ Use sample files and preserve unrelated application windows.
 - [ ] Enable the service and confirm the folder icon and edge handle appear.
 - [ ] Show, hide, and reopen. Confirm the same address and folder are reused.
 - [ ] Focus another app. Confirm the window is parked and the bar is inactive.
-- [ ] Focus a native Nautilus dialog. Confirm the shelf stays available.
+- [ ] Press Space on a file in the shelf. Confirm the preview keeps the shelf open.
+- [ ] Focus an ordinary Files window. Confirm the shelf retracts.
 - [ ] Rescan/reload while the shelf is open. Confirm state and focus handling recover.
 - [ ] Rapidly alternate show/hide and confirm the latest intent wins.
 - [ ] Exercise left, bottom, and right. Check the reserved bar area remains clear.
 - [ ] Open with a visible scratchpad and confirm both windows remain available.
-- [ ] Test invalid monitor/edge values and recovery after manually closing Nautilus.
+- [ ] Test invalid monitor/edge values and recovery after manually closing the shelf's Folio window.
 - [ ] Check the bar position menu with pointer and keyboard.
 - [ ] On suitable hardware, test display reconnect and scale/resolution changes.
 
 ## Automatic launch ownership
 
-A new window request uses the normal Nautilus D-Bus service and a private,
-randomly named empty directory. The helper matches that URI in Nautilus's
-`OpenWindowsWithLocations` property, and matches its unique folder title and
-the service owner's PID in Hyprland. It checks and tags the window in one Lua
-compositor operation, then parks it while preparing Home.
+Folio runs all of a process's windows in one place and offers no D-Bus or
+command interface for addressing a particular window. File Shelf therefore
+starts its own Folio process at Home as a transient user unit:
 
-For the first map, a temporary named Hyprland rule parks new Nautilus windows
-before their bootstrap title is available. The helper disables the rule after
-tagging its own window or on failure, and restores unrelated Nautilus windows
-that appeared during the same brief interval. It floats and sizes the shelf
-while hidden, then moves it to the visible workspace as the final step.
+```bash
+systemd-run --user --collect --slice=app-graphical.slice \
+  --unit=kigojomo-file-shelf-<random>.service -- folio "$HOME"
+```
 
-All navigation actions address the exact GTK window path on the **unique**
-D-Bus owner, so another Nautilus process cannot take over a request addressed
-to a service name. A fresh Home tab replaces the bootstrap tab, leaving the
-active tab with a clean Back history. Empty bootstrap directories are removed
-with `rmdir`; any files someone puts there are preserved. Existing user tabs
-and unrelated windows are never used for this initialization.
+The unit's `MainPID` identifies the shelf window exactly: the helper accepts
+only a `folio` window owned by that PID, and only if it is the process's sole
+window. It checks and tags the window in one Lua compositor operation, so an
+address recycled after the snapshot cannot inherit ownership. Running in the
+user manager rather than the shell's cgroup means restarting the bar does not
+close the shelf.
 
-The in-progress request is saved in `file-shelf.window`. A retry after a lost
-reply or failed preparation resumes that same request/window. Unknown or
-changed contents are left untouched. The helper never falls back to selecting
-the first newly visible Nautilus window.
+For the first map, a temporary named Hyprland rule parks new `folio` windows
+before the helper can tag its own. The helper disables the rule after tagging
+or on failure, and restores ordinary Folio windows that appeared during the
+same brief interval. Windows of the shelf's own process stay parked if a launch
+fails. It floats and sizes the shelf while hidden, then moves it to the visible
+workspace as the final step.
 
-This needs the D-Bus interfaces/actions shipped by Nautilus and Hyprland's Lua
-`hl.get_window`/`hl.dsp.window.tag` support. Runtime validation used Nautilus
-50.2.2 with Omarchy 4.0.2 and Hyprland 0.56.2. No Python module, extension,
-additional package installation, private session bus, or user configuration is
-needed by the plugin. `busctl` is provided by systemd.
+The in-progress unit is saved in `file-shelf.window`. A retry after an
+interrupted launch resumes that unit instead of starting a second process. If
+the window never appears, the helper stops only the unit it started.
+
+Folio's dialogs are drawn inside its window. Space opens a `folio-preview`
+window as a child process; the focus check treats a preview whose parent is the
+shelf process as part of the shelf. Any other window, including an ordinary
+Files window, retracts the shelf.
+
+This needs Hyprland's Lua `hl.get_window`/`hl.dsp.window.tag`/`hl.window_rule`
+support and systemd's user manager. Runtime validation used Folio 0.8.4 with
+Omarchy 4.6.0 and Hyprland 0.57.2. No extension, additional package
+installation, or user configuration is needed by the plugin.
 
 Relevant upstream implementation:
 
-- [Nautilus application Open and window-to-location mapping](https://github.com/GNOME/nautilus/blob/main/src/nautilus-application.c)
-- [Nautilus window actions and fresh-tab creation](https://github.com/GNOME/nautilus/blob/main/src/nautilus-window.c)
+- [Folio startup and window title](https://github.com/omacom/folio/blob/main/src/main.cpp)
+- [Folio's FileManager1 service](https://github.com/omacom/folio/blob/main/src/filemanager1.cpp)
 
 For the opt-in desktop concurrency check, run `python tests/live_launch.py`.
 It opens temporary test windows, checks that existing windows retain their
