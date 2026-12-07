@@ -60,6 +60,14 @@ disable_bootstrap_rule() {
 
 trap 'disable_bootstrap_rule' EXIT
 
+# Omarchy draws a titlebar on every floating window. It would sit above the
+# shelf's top edge, over the bar, and its tile/minimize buttons would take the
+# window out of the shelf's control. A config reload resets Hyprland's Lua
+# state and drops the rule, so this runs on every show.
+ensure_no_titlebar_rule() {
+  hyprctl eval 'if not _G.file_shelf_no_bar_rule then _G.file_shelf_no_bar_rule = hl.window_rule({ name = "kigojomo-file-shelf-no-bar", match = { tag = "kigojomo-file-shelf" }, ["hyprbars:no_bar"] = true }) end' >/dev/null 2>&1
+}
+
 die() {
   printf 'file-shelf: %s\n' "$1" >&2
   exit 1
@@ -416,6 +424,7 @@ show_window() {
   # Moving them to the visible workspace before these dispatches lets the
   # compositor draw the default tiled/full-width states for several frames.
   dispatch_move_workspace "$address" "$SPECIAL_WORKSPACE" || fail_show "$address" "could not park the Folio window"
+  ensure_no_titlebar_rule || fail_show "$address" "could not hide the Folio titlebar"
   ensure_floating "$address" || fail_show "$address" "could not float the Folio window"
   apply_geometry "$address" || fail_show "$address" "could not position the Folio window"
   dispatch_move_workspace "$address" "$target_workspace" || fail_show "$address" "could not move Folio to the target monitor"

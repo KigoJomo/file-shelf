@@ -59,6 +59,11 @@ elif args[0] in ('dispatch', 'eval'):
     command = ' '.join(args[1:])
     s.setdefault('dispatches', []).append(command)
     save()
+    if 'file_shelf_no_bar_rule' in command:
+        s['no_bar_rule'] = True
+        save()
+        print('ok')
+        sys.exit(0)
     if 'file_shelf_folio_rule' in command:
         s['bootstrap_rule'] = 'set_enabled(true)' in command
         save()
@@ -117,7 +122,8 @@ class HelperTests(unittest.TestCase):
         return result
 
     def launch_dispatches(self):
-        return [c for c in self.data.get('dispatches', []) if 'file_shelf_folio_rule' not in c]
+        return [c for c in self.data.get('dispatches', [])
+                if 'file_shelf_folio_rule' not in c and 'file_shelf_no_bar_rule' not in c]
 
     def test_reuses_only_owned_window_and_respects_reserved_bar(self):
         self.data['clients'].append(client('0xb', 456, '3'))
@@ -129,6 +135,16 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(any('exact 1074 36,address:0xa' in c for c in commands))
         self.assertTrue(all('0xb' not in c for c in commands))
         self.assertFalse(self.data.get('starts'))
+
+    def test_titlebar_rule_is_ensured_before_the_shelf_is_shown(self):
+        r = self.run_helper('show', 'right', 'TEST')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        commands = self.data['dispatches']
+        rule = next(i for i, c in enumerate(commands) if 'file_shelf_no_bar_rule' in c)
+        visible = next(i for i, c in enumerate(commands) if 'workspace = "3"' in c)
+        self.assertLess(rule, visible)
+        self.assertIn('hyprbars:no_bar', commands[rule])
+        self.assertIn('tag = "kigojomo-file-shelf"', commands[rule])
 
     def test_custom_shelf_size_changes_geometry(self):
         r = self.run_helper('show', 'right', 'TEST', '60')
